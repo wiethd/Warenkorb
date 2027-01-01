@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wochenkorb</title>
+<style>
+:root{color-scheme:light;--bg:#e6ece7;--card:#fff;--ink:#17251d;--soft:#566a5e;--line:#c3cfc6;--accent:#14663f;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101813;--card:#19241d;--ink:#e7efe9;--soft:#9db2a5;--line:#33463a;--accent:#6fd09c;--on:#082415}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101813;--card:#19241d;--ink:#e7efe9;--soft:#9db2a5;--line:#33463a;--accent:#6fd09c;--on:#082415}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:1rem}
+h1{margin:.2rem 0 .8rem;font-size:1.7rem}
+h2{font-size:1.05rem;margin:1.2rem 0 .3rem}
+nav{display:flex;gap:.4rem;margin-bottom:1rem}
+nav button{flex:1;padding:.55rem .2rem}
+.row[hidden]{display:none}
+.vorschlag{max-height:8.5rem;overflow-y:auto}
+.chips{display:flex;flex-wrap:wrap;gap:.4rem}
+.gross{font-size:2.6rem;font-weight:700;text-align:center}
+button,select,input,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.55rem;min-width:0}
+button[aria-pressed=true],.go{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.row{display:flex;gap:.5rem;align-items:center;padding:.5rem 0;border-bottom:1px dashed var(--line)}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.zettel{background:var(--card);padding:.5rem 1rem 1rem}
+.done .grow{text-decoration:line-through;color:var(--soft)}
+input[type=checkbox]{width:1.4rem;height:1.4rem;accent-color:var(--accent)}
+.preis{width:5.2rem;text-align:right}
+.summe{display:flex;justify-content:space-between;border-top:3px double var(--ink);margin-top:1rem;padding-top:.6rem;font-size:1.5rem;font-weight:700}
+small{color:var(--soft);display:block}
+form{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+.full{grid-column:1/-1}
+</style></head><body><main>
+<h1>Wochenkorb für Netto</h1>
+<nav></nav><div id="view"></div>
+</main>
+<script>
+const TAGE=['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'];
+const ABT=['Obst & Gemüse','Fleisch & Fisch','Kühlregal','Vorrat','Sonstiges'];
+const z=(menge,einheit,name,abt)=>({menge,einheit,name,abt:ABT[abt]});
+let s={plan:{},preise:{},haken:{},rezepte:[
+{id:1,name:'Nudeln mit Tomatensoße',zutaten:[z(500,'g','Nudeln',3),z(800,'g','Passierte Tomaten',3),z(1,'Stück','Zwiebel',0)]},
+{id:2,name:'Kartoffeln mit Bratwurst',zutaten:[z(1000,'g','Kartoffeln',0),z(4,'Stück','Bratwurst',1),z(500,'g','Brokkoli',0)]},
+{id:3,name:'Fisch mit Reis und Spinat',zutaten:[z(500,'g','Seelachsfilet',1),z(250,'g','Reis',3),z(300,'g','Spinat',0),z(200,'ml','Sahne',2)]}]};
+let speicherOk=true;
+const TEXTE={1:'Zwiebel würfeln und kurz anbraten. Passierte Tomaten dazugeben, würzen und 10 Minuten köcheln. Nudeln kochen und mit der Soße mischen.',2:'Kartoffeln schälen und in Salzwasser etwa 20 Minuten kochen. Bratwurst in der Pfanne rundherum braten. Brokkoli 6 Minuten dämpfen.',3:'Reis kochen. Seelachs salzen und von jeder Seite 3 bis 4 Minuten braten, bis er durchgegart ist. Spinat erwärmen, Sahne einrühren und würzen.'};
+s.rezepte.forEach(r=>{r.personen=r.personen||4;if(r.anleitung==null)r.anleitung=TEXTE[r.id]||''});
+s.personen=s.personen||4;s.extra=s.extra||{};
+let offen=null,basisP='4',anl='';
+const rund=n=>Math.round(n*10)/10;
+function personen(){
+ const knopf=(t,d,l)=>el('button',{textContent:t,ariaLabel:l,onclick:()=>{s.personen=Math.min(20,Math.max(1,s.personen+d));s.haken={};save();zeige()}});
+ return el('div',{className:'row'},el('span',{className:'grow',textContent:'Für '+s.personen+(s.personen===1?' Person':' Personen')}),knopf('−',-1,'Eine Person weniger'),knopf('+',1,'Eine Person mehr'));
+}
+s.schaetz=s.schaetz||{};
+s.wunsch=Object.assign({budget:90,tage:[0,1,2,3,4,5,6],ziele:[],kueche:['Herd','Backofen'],essen:'Ich esse alles',ohne:[],nicht:[],frei:''},s.wunsch);
+const preisVon=k=>s.preise[k]!=null?s.preise[k]:s.schaetz[k];
+const kosten=r=>r.zutaten.reduce((a,x)=>a+(preisVon(x.name.toLowerCase()+'|'+x.einheit)||0)*x.menge*s.personen/r.personen*faktor(x.einheit),0);
+let plant=false,planText='';
+function chips(v,titel,werte,feld,einzeln){
+ v.append(el('h2',{textContent:titel}));
+ const box=el('div',{className:'chips'});
+ werte.forEach((w,i)=>{const wert=feld==='tage'?i:w,an=einzeln?s.wunsch[feld]===wert:s.wunsch[feld].includes(wert);
+  box.append(el('button',{textContent:w,ariaPressed:String(an),onclick:()=>{const a=s.wunsch[feld];if(einzeln)s.wunsch[feld]=wert;else s.wunsch[feld]=an?a.filter(y=>y!==wert):[...a,wert];save();zeige()}}))});
+ v.append(box);
+}
+const PAKET="Spaghetti Bolognese|500g Nudeln 3;500g Hackfleisch 1;800g Passierte Tomaten 3;1s Zwiebeln 0;2s Möhren 0|Hack mit Zwiebel und Möhren anbraten, Tomaten dazu, 25 Minuten köcheln. Nudeln kochen.\nNudeln Carbonara|500g Nudeln 3;200g Speck 1;4s Eier 2;100g Hartkäse 2|Speck braten. Eier mit Käse verrühren. Heiße Nudeln mit Speck mischen, vom Herd nehmen und die Eimasse unterrühren, bis sie cremig stockt.\nNudelauflauf mit Schinken|400g Nudeln 3;200g Kochschinken 1;200ml Sahne 2;3s Eier 2;200g Reibekäse 2|Nudeln kochen, mit Schinken in die Form. Sahne und Eier darübergießen, Käse drauf, 25 Minuten bei 200 Grad.\nKäsespätzle|800g Spätzle 2;250g Reibekäse 2;3s Zwiebeln 0;30g Butter 2|Zwiebeln in Butter goldbraun braten. Spätzle erwärmen, Käse schmelzen lassen, Zwiebeln darauf.\nTortellini in Sahnesoße|800g Tortellini 2;200ml Sahne 2;200g Kochschinken 1;200g Erbsen 0|Tortellini kochen. Sahne mit Schinken und Erbsen erhitzen, alles mischen.\nGemüselasagne|250g Lasagneplatten 3;800g Passierte Tomaten 3;2s Zucchini 0;2s Paprika 0;200g Schmand 2;200g Reibekäse 2|Gemüse anbraten, mit Tomaten mischen. Mit Platten und Schmand schichten, Käse drauf, 40 Minuten bei 180 Grad.\nLasagne mit Hack|250g Lasagneplatten 3;500g Hackfleisch 1;800g Passierte Tomaten 3;400g Schmand 2;200g Reibekäse 2|Hack braten, Tomaten dazu. Mit Platten und Schmand schichten, Käse drauf, 40 Minuten bei 180 Grad.\nNudeln mit Spinat und Feta|500g Nudeln 3;500g Spinat 0;200g Feta 2;200ml Sahne 2|Spinat mit Sahne erhitzen, Feta zerbröseln, mit den Nudeln mischen.\nThunfisch-Tomaten-Nudeln|500g Nudeln 3;300g Thunfisch 3;800g Passierte Tomaten 3;1s Zwiebeln 0|Zwiebel anbraten, Tomaten und Thunfisch 10 Minuten köcheln. Mit Nudeln mischen.\nPesto-Nudeln mit Tomaten|500g Nudeln 3;190g Pesto 3;300g Tomaten 0;50g Hartkäse 2|Nudeln kochen, mit Pesto und halbierten Tomaten mischen, Käse darüber.\nBratkartoffeln mit Spiegelei|1200g Kartoffeln 0;8s Eier 2;100g Speck 1;2s Zwiebeln 0|Gekochte Kartoffeln in Scheiben mit Speck und Zwiebeln knusprig braten. Spiegeleier dazu.\nKartoffelpuffer mit Apfelmus|1500g Kartoffeln 0;2s Eier 2;1s Zwiebeln 0;60g Mehl 3;700g Apfelmus 3|Kartoffeln und Zwiebel reiben, ausdrücken, mit Ei und Mehl mischen. In heißem Öl beidseitig braten.\nKartoffelgratin|1200g Kartoffeln 0;300ml Sahne 2;200ml Milch 2;150g Reibekäse 2|Kartoffeln dünn schneiden, schichten, Sahne und Milch darüber, Käse drauf. 60 Minuten bei 180 Grad.\nOfenkartoffeln mit Kräuterquark|1500g Kartoffeln 0;500g Quark 2;100ml Milch 2;1s Gurke 0|Kartoffeln halbiert 40 Minuten bei 200 Grad backen. Quark mit Milch und Gurke verrühren, würzen.\nKartoffelsuppe mit Würstchen|1000g Kartoffeln 0;3s Möhren 0;1s Lauch 0;4s Würstchen 1|Gemüse würfeln, in Brühe 20 Minuten kochen, teilweise stampfen. Würstchen erwärmen.\nKartoffelpüree mit Fischstäbchen|1000g Kartoffeln 0;200ml Milch 2;40g Butter 2;20s Fischstäbchen 4;450g Rahmspinat 4|Kartoffeln kochen, mit Milch und Butter stampfen. Fischstäbchen braten, Spinat erwärmen.\nKartoffeln mit Senfei|1000g Kartoffeln 0;8s Eier 2;40g Butter 2;40g Mehl 3;500ml Milch 2;60g Senf 3|Eier hart kochen. Aus Butter, Mehl und Milch eine Soße kochen, Senf einrühren.\nBauernfrühstück|1000g Kartoffeln 0;6s Eier 2;200g Kochschinken 1;1s Zwiebeln 0|Kartoffeln mit Zwiebel und Schinken braten, verquirlte Eier darüber stocken lassen.\nFrikadellen mit Möhren|600g Hackfleisch 1;1s Eier 2;1s Brötchen 4;800g Möhren 0;1000g Kartoffeln 0|Hack mit Ei und eingeweichtem Brötchen formen, durchbraten. Möhren und Kartoffeln kochen.\nKönigsberger Klopse|500g Hackfleisch 1;1s Eier 2;40g Mehl 3;200ml Sahne 2;60g Kapern 3;300g Reis 3|Klopse in Brühe garziehen lassen. Aus Mehl, Brühe und Sahne eine Soße mit Kapern kochen. Reis dazu.\nHackbällchen in Tomatensoße|500g Hackfleisch 1;1s Eier 2;800g Passierte Tomaten 3;300g Reis 3|Bällchen formen, anbraten, 20 Minuten in Tomaten durchgaren. Reis dazu.\nGefüllte Paprika|8s Paprika 0;500g Hackfleisch 1;150g Reis 3;800g Passierte Tomaten 3|Halb gegarten Reis mit Hack mischen, Paprika füllen, in Tomatensoße 45 Minuten zugedeckt schmoren.\nChili con Carne|500g Hackfleisch 1;500g Kidneybohnen 3;300g Mais 3;800g Passierte Tomaten 3;2s Zwiebeln 0|Hack und Zwiebeln anbraten, Rest dazu, 30 Minuten köcheln, scharf würzen.\nHack-Lauch-Suppe|500g Hackfleisch 1;3s Lauch 0;200g Schmelzkäse 2;800g Kartoffeln 0|Hack anbraten, Lauch und Kartoffeln in Brühe 20 Minuten kochen, Käse einrühren.\nKohlpfanne mit Hack|500g Hackfleisch 1;1000g Weißkohl 0;1s Zwiebeln 0;800g Kartoffeln 0|Hack braten, Kohl dazu, mit etwas Brühe 30 Minuten schmoren. Kartoffeln kochen.\nSchnitzel mit Pommes|4s Schweineschnitzel 1;2s Eier 2;60g Mehl 3;100g Paniermehl 3;1000g Pommes 4|Schnitzel in Mehl, Ei, Paniermehl wenden und durchbraten. Pommes backen.\nGeschnetzeltes mit Champignons|600g Schweinefleisch 1;400g Champignons 0;200ml Sahne 2;400g Spätzle 2|Fleisch scharf anbraten, Pilze und Sahne dazu, 10 Minuten köcheln.\nGulasch mit Nudeln|800g Gulasch 1;3s Zwiebeln 0;60g Tomatenmark 3;400g Nudeln 3|Fleisch und Zwiebeln anbraten, Tomatenmark und Wasser dazu, 90 Minuten schmoren.\nKassler mit Sauerkraut|700g Kassler 1;800g Sauerkraut 3;1000g Kartoffeln 0|Kassler auf dem Kraut 30 Minuten garen. Kartoffeln kochen.\nBratwurst mit Sauerkraut|8s Bratwurst 1;800g Sauerkraut 3;1000g Kartoffeln 0;200ml Milch 2|Würste braten, Kraut erwärmen, Kartoffeln mit Milch stampfen.\nCurrywurst|8s Bratwurst 1;500g Passierte Tomaten 3;100g Ketchup 3;1000g Pommes 4|Tomaten mit Ketchup und Curry einkochen. Würste braten, Pommes backen.\nWurstgulasch|600g Fleischwurst 1;2s Paprika 0;500g Passierte Tomaten 3;400g Nudeln 3|Wurst und Paprika anbraten, Tomaten 15 Minuten köcheln. Nudeln dazu.\nHähnchen-Curry|600g Hähnchenbrust 1;400ml Kokosmilch 3;2s Paprika 0;300g Reis 3|Fleisch anbraten, Paprika, Currypulver und Kokosmilch dazu, köcheln bis alles durchgegart ist.\nHähnchen-Reis-Pfanne|600g Hähnchenbrust 1;300g Reis 3;2s Paprika 0;200g Erbsen 0|Reis kochen. Fleisch durchbraten, Gemüse und Reis unterheben.\nHähnchenschenkel vom Blech|4s Hähnchenschenkel 1;1000g Kartoffeln 0;3s Möhren 0|Alles würzen und ölen, 50 Minuten bei 200 Grad, bis das Fleisch durchgegart ist.\nHühnersuppe|600g Hähnchenschenkel 1;3s Möhren 0;1s Lauch 0;250g Suppennudeln 3|Schenkel mit Gemüse 60 Minuten kochen, Fleisch auslösen, Nudeln 8 Minuten garen.\nHähnchen-Wraps|8s Wraps 3;500g Hähnchenbrust 1;1s Salat 0;300g Tomaten 0;200g Schmand 2|Fleisch in Streifen durchbraten, mit Salat, Tomaten und Schmand einrollen.\nChicken Nuggets mit Salat|600g Hähnchenbrust 1;2s Eier 2;100g Paniermehl 3;1s Salat 0;1s Gurke 0|Fleischstücke panieren, durchbraten. Salat anmachen.\nPutenpfanne mit Brokkoli|600g Putenbrust 1;600g Brokkoli 0;200ml Sahne 2;300g Reis 3|Pute durchbraten, Brokkoli und Sahne 8 Minuten mitgaren. Reis dazu.\nSeelachs mit Senfsoße|600g Seelachsfilet 1;200ml Sahne 2;40g Senf 3;1000g Kartoffeln 0|Fisch salzen und durchbraten. Sahne mit Senf aufkochen. Kartoffeln kochen.\nFisch-Gemüse-Blech|600g Seelachsfilet 1;800g Kartoffeln 0;2s Zucchini 0;100g Reibekäse 2|Gemüse 20 Minuten bei 200 Grad backen, Fisch mit Käse auflegen, weitere 15 Minuten.\nBackfisch mit Kartoffelsalat|8s Backfisch 4;1200g Kartoffeln 0;1s Gurke 0;200g Mayonnaise 3|Fisch nach Packung backen. Gekochte Kartoffeln mit Gurke und Mayonnaise mischen, kühlen.\nGemüsecurry mit Kichererbsen|400g Kichererbsen 3;400ml Kokosmilch 3;600g Brokkoli 0;2s Möhren 0;300g Reis 3|Gemüse in Kokosmilch mit Curry 15 Minuten garen, Kichererbsen dazu.\nLinsensuppe|300g Linsen 3;3s Möhren 0;500g Kartoffeln 0;4s Würstchen 1|Linsen mit Gemüse in Brühe 40 Minuten kochen, mit Essig abschmecken.\nErbseneintopf|750g Erbsen 0;600g Kartoffeln 0;3s Möhren 0;4s Würstchen 1|Gemüse in Brühe 20 Minuten kochen, etwas stampfen, Würstchen dazu.\nTomatensuppe mit Reis|1200g Passierte Tomaten 3;1s Zwiebeln 0;100ml Sahne 2;200g Reis 3|Zwiebel anbraten, Tomaten 15 Minuten kochen, Sahne einrühren. Reis dazu.\nKürbissuppe|1200g Kürbis 0;500g Kartoffeln 0;200ml Sahne 2;1s Zwiebeln 0|Alles in Brühe weich kochen, pürieren, Sahne einrühren.\nBrokkoli-Kartoffel-Auflauf|800g Kartoffeln 0;600g Brokkoli 0;200ml Sahne 2;2s Eier 2;150g Reibekäse 2|Vorgekocht in die Form, Eiersahne und Käse drauf, 25 Minuten bei 200 Grad.\nBlumenkohl mit Kartoffeln|1s Blumenkohl 0;1000g Kartoffeln 0;40g Butter 2;40g Mehl 3;400ml Milch 2|Gemüse kochen. Aus Butter, Mehl und Milch eine helle Soße rühren.\nGemüse-Reis-Pfanne|300g Reis 3;2s Paprika 0;2s Zucchini 0;300g Mais 3;4s Eier 2|Gemüse braten, gekochten Reis und Eier unterrühren, bis die Eier gestockt sind.\nRatatouille|2s Zucchini 0;1s Aubergine 0;2s Paprika 0;800g Passierte Tomaten 3;300g Reis 3|Gemüse anbraten, mit Tomaten 30 Minuten schmoren. Reis dazu.\nPizza vom Blech|500g Mehl 3;7g Trockenhefe 3;300g Passierte Tomaten 3;150g Salami 1;250g Reibekäse 2|Teig mit 300 ml Wasser kneten, 45 Minuten gehen lassen. Belegen, 20 Minuten bei 220 Grad.\nFlammkuchen|2s Flammkuchenteig 2;200g Schmand 2;150g Speck 1;2s Zwiebeln 0|Teig mit Schmand bestreichen, belegen, 15 Minuten bei 220 Grad.\nZwiebelkuchen|1s Flammkuchenteig 2;800g Zwiebeln 0;200g Schmand 2;3s Eier 2;100g Speck 1|Zwiebeln dünsten, mit Schmand, Ei und Speck auf den Teig, 35 Minuten bei 180 Grad.\nPfannkuchen|400g Mehl 3;6s Eier 2;700ml Milch 2;700g Apfelmus 3|Teig glatt rühren, 20 Minuten ruhen lassen, dünn ausbacken.\nMilchreis mit Kirschen|350g Milchreis 3;1500ml Milch 2;60g Zucker 3;700g Kirschen 3|Reis in Milch mit Zucker 30 Minuten leise quellen lassen, oft rühren.\nGrießbrei mit Obst|150g Grieß 3;1000ml Milch 2;50g Zucker 3;4s Bananen 0|Grieß in kochende Milch rühren, 5 Minuten quellen lassen.\nEierkuchen mit Gemüse|8s Eier 2;100ml Milch 2;2s Paprika 0;200g Champignons 0;100g Reibekäse 2|Gemüse anbraten, Eiermilch darüber, zugedeckt stocken lassen, Käse drauf.\nStrammer Max|8s Brotscheiben 4;200g Kochschinken 1;8s Eier 2;40g Butter 2|Brot mit Butter und Schinken belegen, Spiegelei darauf.";
+if(!s.paket){PAKET.split('\n').forEach((zeile,i)=>{const[name,zut,anleitung]=zeile.split('|');if(s.rezepte.some(r=>r.name===name))return;
+ s.rezepte.push({id:101+i,name,anleitung,personen:4,zutaten:zut.split(';').map(t=>{const m=t.match(/^(\d+)(ml|g|s) (.+) (\d)$/);return{menge:+m[1],einheit:m[2]==='s'?'Stück':m[2],name:m[3],abt:ABT[+m[4]]}})})});s.paket=1}
+if(!s.wiki){[{"id": 301, "name": "Penne all’arrabbiata (Wikibooks)", "personen": 6, "anleitung": "Zwiebeln und Knoblauch in Olivenöl andünsten. Tomaten zerdrückt dazugeben, dann Chili, Thymian, Rosmarin, Tomatenmark, Petersilie, je 1 TL Zucker und Salz und 1 Tasse Wasser. Zugedeckt 1 Stunde leise köcheln. Nudeln kochen.\n\nQuelle: de.wikibooks.org/wiki/Kochbuch/_Druckversion (gekürzt und angepasst, Lizenz CC BY-SA: creativecommons.org/licenses/by-sa/4.0/deed.de)", "zutaten": [{"menge": 600, "einheit": "g", "name": "Nudeln", "abt": 3}, {"menge": 1200, "einheit": "g", "name": "Dosentomaten", "abt": 3}, {"menge": 3, "einheit": "Stück", "name": "Zwiebeln", "abt": 0}, {"menge": 5, "einheit": "Stück", "name": "Knoblauchzehen", "abt": 0}, {"menge": 2, "einheit": "Stück", "name": "Chilischoten", "abt": 0}, {"menge": 30, "einheit": "g", "name": "Tomatenmark", "abt": 3}, {"menge": 1, "einheit": "Stück", "name": "Petersilie", "abt": 0}]}, {"id": 302, "name": "Frikadellen klassisch (Wikibooks)", "personen": 4, "anleitung": "Brötchen einweichen und ausdrücken. Mit Hack, gewürfelten Zwiebeln, Eiern, Salz und Pfeffer verkneten, flache Klöße formen und in Öl braten, bis sie innen durchgegart sind.\n\nQuelle Zutaten: de.wikibooks.org/wiki/Kochbuch/_Frikadellen (gekürzt und angepasst, Lizenz CC BY-SA: creativecommons.org/licenses/by-sa/4.0/deed.de)", "zutaten": [{"menge": 750, "einheit": "g", "name": "Hackfleisch", "abt": 1}, {"menge": 2, "einheit": "Stück", "name": "Zwiebeln", "abt": 0}, {"menge": 2, "einheit": "Stück", "name": "Brötchen", "abt": 4}, {"menge": 2, "einheit": "Stück", "name": "Eier", "abt": 2}]}, {"id": 303, "name": "Apfelbrot (Wikibooks)", "personen": 16, "anleitung": "Äpfel klein schneiden, mit Zucker, Zimt, Kakao, Rosinen und Nüssen mischen und über Nacht ziehen lassen. Mehl und Backpulver unterheben. In zwei Kastenformen bei 175 Grad etwa 90 Minuten backen, abgedeckt, die letzten 15 Minuten offen.\n\nQuelle: de.wikibooks.org/wiki/Kochbuch/_Druckversion (gekürzt und angepasst, Lizenz CC BY-SA: creativecommons.org/licenses/by-sa/4.0/deed.de)", "zutaten": [{"menge": 1000, "einheit": "g", "name": "Äpfel", "abt": 0}, {"menge": 670, "einheit": "g", "name": "Mehl", "abt": 3}, {"menge": 330, "einheit": "g", "name": "Zucker", "abt": 3}, {"menge": 270, "einheit": "g", "name": "Rosinen", "abt": 3}, {"menge": 270, "einheit": "g", "name": "Haselnüsse", "abt": 3}, {"menge": 2, "einheit": "Stück", "name": "Backpulver", "abt": 3}]}].forEach(r=>{r.zutaten.forEach(x=>x.abt=ABT[x.abt]);s.rezepte.push(r)});s.wiki=1}
+let suche='';
+const SORTEN=[['Käse',2,'Gouda,Emmentaler,Edamer,Butterkäse,Tilsiter,Maasdamer,Cheddar,Bergkäse,Mozzarella,Feta,Camembert,Brie,Parmesan,Harzer,Halloumi,Gorgonzola,Hüttenkäse,Raclettekäse,Frischkäse,Reibekäse,Scheibenkäse'],
+['Wurst',1,'Salami,Kochschinken,Rohschinken,Lyoner,Fleischwurst,Leberwurst,Mettwurst,Teewurst,Bierschinken,Jagdwurst,Wiener,Bockwurst,Cabanossi'],
+['Fleisch',1,'Hackfleisch,Schweineschnitzel,Schweinefilet,Gulasch,Hähnchenbrust,Hähnchenschenkel,Putenbrust,Rindersteak,Kassler,Bratwurst'],
+['Fisch',1,'Lachs,Seelachsfilet,Fischstäbchen,Thunfisch,Matjes,Garnelen,Räucherlachs'],
+['Obst',0,'Äpfel,Bananen,Birnen,Orangen,Mandarinen,Zitronen,Trauben,Erdbeeren,Kiwi,Ananas,Melone'],
+['Gemüse',0,'Kartoffeln,Zwiebeln,Möhren,Tomaten,Gurke,Paprika,Salat,Zucchini,Brokkoli,Blumenkohl,Lauch,Champignons,Knoblauch,Spinat'],
+['Brot',4,'Toast,Brötchen,Mischbrot,Vollkornbrot,Baguette,Aufbackbrötchen,Wraps,Knäckebrot'],
+['Milchprodukte',2,'Milch,Butter,Margarine,Sahne,Schmand,Saure Sahne,Quark,Joghurt,Eier,Pudding'],
+['Getränke',4,'Wasser,Cola,Limo,Apfelsaft,Orangensaft,Kaffee,Tee,Bier,Wein'],
+['Vorrat',3,'Nudeln,Reis,Mehl,Zucker,Salz,Pfeffer,Öl,Essig,Ketchup,Mayonnaise,Senf,Brühe,Tomatenmark,Haferflocken,Müsli,Marmelade,Nutella,Honig'],
+['Haushalt',4,'Spülmittel,Waschmittel,Toilettenpapier,Küchenrolle,Müllbeutel,Zahnpasta,Duschgel,Shampoo,Taschentücher,Alufolie,Backpapier']];
+let tab='Woche',neu=[],entwurf='',weg=null;
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const euro=n=>n.toLocaleString('de-DE',{style:'currency',currency:'EUR'});
+const opt=(werte,wahl)=>werte.map(([v,t])=>el('option',{value:v,textContent:t,selected:String(v)===String(wahl)}));
+const faktor=e=>e==='Stück'?1:.001;
+const basis=e=>e==='Stück'?'Stück':e==='g'?'kg':'Liter';
+function woche(v){
+ v.append(personen());
+ let summe=0;
+ TAGE.forEach(t=>{
+  const sel=el('select',{className:'grow',ariaLabel:t},...opt([['','nichts geplant'],...s.rezepte.map(r=>[r.id,r.name])],s.plan[t]||''));
+  sel.onchange=()=>{s.plan[t]=sel.value;s.haken={};save()};
+  v.append(el('div',{className:'row'},el('span',{textContent:t.slice(0,2),title:t}),sel));
+  const g=s.rezepte.find(r=>String(r.id)===String(s.plan[t]));
+  if(g){summe+=kosten(g);v.append(el('small',{textContent:'ca. '+euro(kosten(g)/s.personen)+' pro Person'}))}
+ });
+ if(summe)v.append(el('div',{className:'summe'},el('span',{textContent:'ca. '+euro(summe)}),el('span',{textContent:'von '+s.wunsch.budget+' €'})),el('small',{textContent:summe>s.wunsch.budget?'Über dem Budget.':'Schätzung nach verbrauchter Menge, ganze Packungen kosten oft mehr.'}));
+}
+let bonText='',bonLaedt=false;
+function bonTeil(v){
+ const liste=Object.entries(s.bon||{});
+ if(liste.length)v.append(el('h2',{textContent:'Gelernte Preise'}));
+ liste.forEach(([key,t])=>v.append(el('div',{className:'row'},el('span',{className:'grow'},t.name,el('small',{textContent:t.groesse+' '+t.einheit+', '+euro(t.je)+' je '+basis(t.einheit)})),el('span',{textContent:euro(t.preis)}),
+  el('button',{textContent:'✕',ariaLabel:t.name+' löschen',onclick:()=>{delete s.bon[key];delete s.preise[t.name.toLowerCase()+'|'+t.einheit];save();zeige()}}))));
+}
+function dazuTeil(v){
+ const name=el('input',{className:'full',placeholder:'Was fehlt? z. B. Spülmittel'});
+ const anzahl=el('input',{inputMode:'numeric',value:'1',ariaLabel:'Anzahl'});anzahl.style.width='100%';
+ const stufe=d=>el('button',{type:'button',textContent:d>0?'+':'−',ariaLabel:d>0?'Anzahl erhöhen':'Anzahl verringern',onclick:()=>{anzahl.value=String(Math.max(1,(parseInt(anzahl.value,10)||1)+d))}});
+ const zeileAnzahl=el('div',{className:'row full'},el('span',{textContent:'Anzahl'}),stufe(-1),el('span',{className:'grow'},anzahl),stufe(1));
+ const menge=el('input',{inputMode:'decimal',placeholder:'Größe (freiwillig)',ariaLabel:'Größe je Stück'});
+ const einheit=el('select',{ariaLabel:'Einheit'},...opt([['g','g'],['ml','ml']]));
+ const f=el('form',{},name,zeileAnzahl,menge,einheit,el('button',{className:'full go',textContent:'Zur Liste hinzufügen'}));
+ const bekannt={};
+ s.rezepte.forEach(r=>r.zutaten.forEach(x=>bekannt[x.name.toLowerCase()]={name:x.name,einheit:x.einheit,abt:x.abt}));
+ Object.values(s.bon||{}).forEach(t=>bekannt[t.name.toLowerCase()]={name:t.name,einheit:t.einheit,abt:'Sonstiges',einheit:t.einheit,menge:t.groesse,fest:t.einheit!=='Stück'});
+ SORTEN.forEach(([gruppe,a,namen])=>namen.split(',').forEach(n=>{const k=n.toLowerCase();bekannt[k]=Object.assign(bekannt[k]||{name:n,abt:ABT[a]},{gruppe})}));
+ const alle=Object.values(bekannt).sort((a,b)=>a.name.localeCompare(b.name,'de'));
+ let gewaehlt=null;
+ const vor=el('div',{className:'chips full vorschlag'});
+ const zeigeVor=()=>{const q=name.value.trim().toLowerCase();
+  vor.replaceChildren(...alle.filter(x=>x.name.toLowerCase().includes(q)||(x.gruppe||'').toLowerCase()===q).map(x=>el('button',{type:'button',textContent:x.name,onclick:()=>{gewaehlt=x;name.value=x.name;anzahl.value='1';menge.value=x.fest?String(x.menge):'';if(x.fest)einheit.value=x.einheit;zeigeVor()}})))};
+ name.oninput=zeigeVor;zeigeVor();
+ f.append(el('small',{className:'full',textContent:'Vorhandene Sachen antippen oder lostippen zum Suchen:'}),vor);
+ f.onsubmit=e=>{e.preventDefault();const t=name.value.trim(),a=Math.max(1,parseInt(anzahl.value,10)||1),g=parseFloat(menge.value.replace(',','.'));if(!t)return;const eh=g>0?einheit.value:'Stück';
+  s.eigene.push({name:t,menge:g>0?a*g:a,einheit:eh,abt:gewaehlt&&gewaehlt.name===t?gewaehlt.abt:'Sonstiges'});delete s.haken[t.toLowerCase()+'|'+eh];save();zeige()};
+ v.append(f);
+}
+function einkauf(v){
+ s.eigene=s.eigene||[];dazuTeil(v);
+ const m={};
+ [...TAGE.map(t=>s.plan[t]),...Object.keys(s.extra)].forEach(id=>{const r=s.rezepte.find(r=>String(r.id)===String(id));
+  r&&r.zutaten.forEach(x=>{const k=x.name.toLowerCase()+'|'+x.einheit;m[k]=m[k]||{...x,menge:0,k};m[k].menge+=x.menge*s.personen/r.personen})});
+ Object.values(m).forEach(x=>x.menge=x.einheit==='Stück'?Math.ceil(x.menge-.001):Math.round(x.menge));
+ s.eigene.forEach(x=>{const k=x.name.toLowerCase()+'|'+x.einheit;m[k]=m[k]||{...x,menge:0,k};m[k].menge+=x.menge;m[k].eigen=true});
+ const list=Object.values(m);
+ if(!list.length){v.append(el('p',{textContent:'Die Liste ist leer. Tippe bei „Rezepte“ auf „Auf die Liste“ oder wähle unter „Woche“ deine Gerichte.'}));bonTeil(v);return}
+ const box=el('div',{className:'zettel'}),sum=el('span'),info=el('small');
+ const rechne=()=>{let g=0,o=0;list.forEach(x=>{const p=preisVon(x.k);p>=0&&p!=null?g+=p*x.menge*faktor(x.einheit):o++});sum.textContent=euro(g);info.textContent=o?o+' Artikel noch ohne Preis':'Alle Artikel haben einen Preis'};
+ ABT.forEach(a=>{const teil=list.filter(x=>x.abt===a);if(!teil.length)return;box.append(el('h2',{textContent:a}));
+  teil.forEach(x=>{
+   const c=el('input',{type:'checkbox',checked:!!s.haken[x.k],ariaLabel:x.name+' gekauft'});
+   const p=el('input',{className:'preis',inputMode:'decimal',placeholder:s.schaetz[x.k]?'≈ '+s.schaetz[x.k].toFixed(2).replace('.',','):'€',ariaLabel:'Preis '+x.name,value:s.preise[x.k]!=null?String(s.preise[x.k]).replace('.',','):''});
+   const row=el('div',{className:'row'+(c.checked?' done':'')},c,el('span',{className:'grow'},x.name,el('small',{textContent:x.menge.toLocaleString('de-DE')+' '+x.einheit+', Preis je '+basis(x.einheit)})),p);
+   c.onchange=()=>{s.haken[x.k]=c.checked;row.classList.toggle('done',c.checked);save()};
+   p.oninput=()=>{const n=parseFloat(p.value.replace(',','.'));n>=0?s.preise[x.k]=n:delete s.preise[x.k];save();rechne()};
+   if(x.eigen)row.append(el('button',{textContent:'✕',ariaLabel:x.name+' entfernen',onclick:()=>{s.eigene=s.eigene.filter(y=>y.name.toLowerCase()+'|'+y.einheit!==x.k);save();zeige()}}));
+   box.append(row)})});
+ box.append(el('div',{className:'summe'},el('span',{textContent:'Summe bei Netto'}),sum),info);rechne();v.append(box);bonTeil(v);
+}
+function rezepte(v){
+ const such=el('input',{placeholder:'Suchen: Gericht oder Zutat ('+s.rezepte.length+' Rezepte)',value:suche});such.style.width='100%';
+ const filtern=()=>{suche=such.value;[...v.children].forEach(c=>{if(c.dataset&&c.dataset.t)c.hidden=!c.dataset.t.includes(suche.toLowerCase())})};
+ such.oninput=filtern;v.append(such);
+ s.rezepte.forEach(r=>{
+  const b=el('button',{textContent:weg===r.id?'Wirklich löschen?':'Löschen'});
+  b.onclick=()=>{if(weg!==r.id){weg=r.id}else{s.rezepte=s.rezepte.filter(x=>x!==r);weg=null;save()}zeige()};
+  const auf=el('button',{className:'grow',ariaExpanded:String(offen===r.id),onclick:()=>{offen=offen===r.id?null:r.id;weg=null;zeige()}},r.name,el('small',{textContent:offen===r.id?'Zum Schließen tippen':'Zum Öffnen tippen'}));
+  auf.style.textAlign='left';
+  const drauf=!!s.extra[r.id];
+  const zeile=el('div',{className:'row'},auf,el('button',{textContent:drauf?'✓ Auf der Liste':'Auf die Liste',ariaPressed:String(drauf),onclick:()=>{if(drauf)delete s.extra[r.id];else s.extra[r.id]=true;r.zutaten.forEach(x=>delete s.haken[x.name.toLowerCase()+'|'+x.einheit]);save();zeige()}}));
+  zeile.dataset.t=(r.name+' '+r.zutaten.map(x=>x.name).join(' ')).toLowerCase();v.append(zeile);
+  if(offen!==r.id)return;
+  const box=el('div',{className:'zettel'},personen());
+  r.zutaten.forEach(x=>box.append(el('div',{className:'row'},el('span',{className:'grow',textContent:x.name}),el('span',{textContent:rund(x.menge*s.personen/r.personen).toLocaleString('de-DE')+' '+x.einheit}))));
+  const t=el('p',{textContent:r.anleitung||'Noch keine Zubereitung gespeichert.'});t.style.whiteSpace='pre-wrap';
+  box.append(el('h2',{textContent:'Zubereitung'}),t,b);v.append(box);
+ });
+ const titel=el('input',{className:'full',placeholder:'Name vom Gericht',value:entwurf});titel.oninput=()=>entwurf=titel.value;
+ const menge=el('input',{placeholder:'Menge',inputMode:'decimal',required:true});
+ const einheit=el('select',{ariaLabel:'Einheit'},...opt([['g','g'],['ml','ml'],['Stück','Stück']]));
+ const name=el('input',{placeholder:'Zutat',required:true});
+ const abt=el('select',{ariaLabel:'Abteilung'},...opt(ABT.map(a=>[a,a])));
+ const fehler=el('small',{className:'full'});
+ const fuer=el('input',{className:'full',inputMode:'numeric',value:basisP,oninput:()=>basisP=fuer.value});
+ const text=el('textarea',{className:'full',rows:5,placeholder:'Zubereitung (freiwillig)',value:anl,oninput:()=>anl=text.value});
+ const fertig=el('button',{type:'button',className:'full go',textContent:'Rezept speichern'});
+ fertig.onclick=()=>{if(!entwurf.trim()||!neu.length){fehler.textContent='Bitte gib einen Namen ein und füge mindestens eine Zutat hinzu.';return}
+  s.rezepte.push({id:Date.now(),name:entwurf.trim(),zutaten:neu,personen:Number(basisP)>0?Number(basisP):4,anleitung:anl.trim()});neu=[];entwurf='';anl='';basisP='4';save();zeige()};
+ const f=el('form',{},titel,el('small',{className:'full',textContent:'Die Mengen gelten für so viele Personen:'}),fuer,menge,einheit,name,abt,el('button',{className:'full',textContent:'Zutat hinzufügen'}),el('small',{className:'full',textContent:neu.map(x=>x.menge+' '+x.einheit+' '+x.name).join(', ')}),text,fertig,fehler);
+ f.onsubmit=e=>{e.preventDefault();const n=parseFloat(menge.value.replace(',','.'));if(!(n>0)||!name.value.trim()){fehler.textContent='Bitte Menge als Zahl und eine Zutat eingeben.';return}
+  neu.push({menge:n,einheit:einheit.value,name:name.value.trim(),abt:abt.value});zeige()};
+ v.append(el('h2',{textContent:'Neues Rezept'}),f);filtern();
+ if(neu.length){const l=el('button',{textContent:'Entwurf verwerfen',onclick:()=>{neu=[];entwurf='';meldung='';anl='';basisP='4';zeige()}});v.append(l)}
+}
+function zeige(){
+ const nav=document.querySelector('nav'),v=document.getElementById('view');
+ nav.replaceChildren(...['Woche','Einkauf','Rezepte'].map(t=>{const b=el('button',{textContent:t,ariaPressed:String(t===tab),onclick:()=>{tab=t;weg=null;zeige()}});return b}));
+ v.replaceChildren();({Woche:woche,Einkauf:einkauf,Rezepte:rezepte})[tab](v);
+ if(!speicherOk)v.append(el('small',{textContent:'Speichern geht hier nicht. Beim Schließen gehen deine Eingaben verloren.'}));
+}
+const DB='https://warenkorb-378b0-default-rtdb.europe-west1.firebasedatabase.app/familie/';
+const lies=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+const merk=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){speicherOk=false}};
+const TEILE=['plan','haken','preise','schaetz','extra','bon'];
+const enc=t=>encodeURIComponent(t).replace(/\./g,'%2E');
+function flach(o){const f={};
+ TEILE.forEach(t=>Object.entries(o[t]||{}).forEach(([k,v])=>f[t+'~'+enc(k)]=JSON.stringify(v)));
+ (o.rezepte||[]).forEach(r=>f['rezept~'+r.id]=JSON.stringify(r));
+ (o.eigene||[]).forEach(x=>{const k='eigen~'+enc(x.name.toLowerCase()+'|'+x.einheit);f[k]=JSON.stringify([...JSON.parse(f[k]||'[]'),x])});
+ f.personen=JSON.stringify(o.personen);f.wunsch=JSON.stringify(o.wunsch);return f}
+function bauen(f){const o={rezepte:[],eigene:[],personen:4,wunsch:s.wunsch};TEILE.forEach(t=>o[t]={});
+ Object.entries(f).forEach(([k,w])=>{const v=JSON.parse(w),[t,n]=k.split('~');
+  if(t==='rezept')o.rezepte.push(v);else if(t==='eigen')o.eigene.push(...v);else if(n===undefined)o[t]=v;else o[t][decodeURIComponent(n)]=v});
+ o.rezepte.sort((a,b)=>a.id-b.id);return o}
+let code=lies('fk-code',null),fern={},offenes=lies('fk-offen',{}),stand={},sendet=false,warte=false,online=false;
+function save(){if(!code)return;const neuF=flach(s);
+ new Set([...Object.keys(stand),...Object.keys(neuF)]).forEach(k=>{if(stand[k]!==neuF[k])offenes[k]=neuF[k]??null});
+ stand=neuF;merk('fk-offen',offenes);merk('fk-stand',stand);senden()}
+async function senden(){if(sendet||!Object.keys(offenes).length)return;sendet=true;const p={...offenes};
+ try{const r=await fetch(DB+code+'.json',{method:'PATCH',body:JSON.stringify(p)});if(!r.ok)throw 0;
+  Object.entries(p).forEach(([k,v])=>{v===null?delete fern[k]:fern[k]=v;if(offenes[k]===v)delete offenes[k]});merk('fk-offen',offenes);sendet=false;senden()}
+ catch(e){sendet=false;setTimeout(senden,5000)}}
+const tippt=()=>/INPUT|TEXTAREA|SELECT/.test(document.activeElement&&document.activeElement.tagName)&&document.activeElement.type!=='checkbox';
+function anwenden(){const f={...fern};Object.entries(offenes).forEach(([k,v])=>v===null?delete f[k]:f[k]=v);
+ const alt=flach(s);if(Object.keys({...alt,...f}).every(k=>alt[k]===f[k]))return;
+ if(tippt()){warte=true;return}
+ s=bauen(f);s.eigene=s.eigene||[];stand=flach(s);merk('fk-stand',stand);zeige()}
+document.addEventListener('focusout',()=>setTimeout(()=>{if(warte&&!tippt()){warte=false;anwenden()}},200));
+function verbinden(){
+ const alt=lies('fk-stand',null);if(alt){s=bauen(alt);stand=alt;fern={...alt}}zeige();
+ const es=new EventSource(DB+code+'.json');
+ const ev=art=>e=>{const{path,data}=JSON.parse(e.data),k=path.slice(1);online=true;
+  if(!k){if(art==='put')fern={};Object.assign(fern,data||{})}else if(data===null)delete fern[k];else fern[k]=data;
+  Object.keys(fern).forEach(n=>{if(fern[n]===null)delete fern[n]});
+  if(Object.keys(fern).length)anwenden();senden()};
+ es.addEventListener('put',ev('put'));es.addEventListener('patch',ev('patch'));
+}
+async function hash(t){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+function anmelden(){
+ const nav=document.querySelector('nav'),v=document.getElementById('view');nav.replaceChildren();
+ let geheim=location.hash.slice(1);
+ if(geheim.length<20){geheim=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join('');history.replaceState(null,'','#'+geheim)}
+ const pw=el('input',{type:'password',placeholder:'Familien-Passwort (mind. 6 Zeichen)'});
+ const daten=el('textarea',{rows:4,placeholder:'Daten aus der alten App hier einfügen (freiwillig)'});
+ const info=el('p'),los=el('button',{className:'go',textContent:'Anmelden'}),neuK=el('button',{textContent:'Neu anlegen (nur beim ersten Mal)',hidden:true});
+ [pw,daten,los,neuK].forEach(x=>{x.style.width='100%';x.style.marginTop='.5rem'});daten.hidden=true;
+ const fertig=c=>{code=c;merk('fk-code',c);verbinden()};let c='';
+ pw.oninput=()=>{neuK.hidden=daten.hidden=true;info.textContent=''};
+ los.onclick=async()=>{if(pw.value.length<6){info.textContent='Bitte mindestens 6 Zeichen.';return}
+  try{c=await hash(geheim+'|'+pw.value);const r=await fetch(DB+c+'.json?shallow=true');if(!r.ok)throw 0;
+   if(await r.json())fertig(c);else{info.textContent='Unter diesem Passwort gibt es noch nichts. Bist du die erste Person, tippe auf „Neu anlegen“. Sonst prüfe Passwort und Link.';neuK.hidden=daten.hidden=false}}
+  catch(e){info.textContent='Keine Verbindung. Bitte später noch einmal.'}};
+ neuK.onclick=()=>{if(daten.value.trim()){try{const d=JSON.parse(daten.value);if(!d.rezepte)throw 0;s={...s,...d}}catch(e){info.textContent='Die eingefügten Daten sind nicht vollständig.';return}}
+  code=c;stand={};save();fertig(c)};
+ v.replaceChildren(el('h2',{textContent:'Anmelden'}),pw,los,info,daten,neuK);
+}
+if(code)verbinden();else anmelden();
+</script></body></html>
